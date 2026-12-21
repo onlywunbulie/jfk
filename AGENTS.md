@@ -33,7 +33,7 @@ variable at a `postgresql://` server and `src/lib/db` switches drivers.
 > disappears the moment `DATABASE_URL` points at a real server.
 
 Sign-in is wallet-only (Base Account, `src/app/(auth)/sign-in`). The old
-email-code flow (`src/modules/identity`, `src/lib/email.ts`) is no longer wired
+email-code parts of `src/modules/identity` (and `src/lib/email.ts`) are no longer wired
 to any screen; Paystack and Resend are legacy (see `.env.example`).
 
 `master` is protected and every merge to it deploys to production. Work on a

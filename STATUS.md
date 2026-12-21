@@ -85,7 +85,7 @@ _Last updated: 2026-12-21._
   branch, push it, open a PR into `master`, and wait for CI to pass. The founder
   merges; nobody else does. Commit freely on your branch; open the PR when the
   work is ready for review.
-- Full `pnpm test` now takes over 10 minutes: run it in the background, or run
+- Full `pnpm test` takes about 10 minutes locally on Windows (about 2 in CI): run it in the background, or run
   the affected folders (`npx vitest run src/modules/groups ...`).
 - Contracts: `cd contracts && ~/.foundry/bin/forge test`.
 
