@@ -216,6 +216,8 @@ export function AppShell({
               {isChannel ? <Hash /> : <Dot />}
               <span className="truncate">{title}</span>
             </h1>
+            {/* Always on: this is a test network, so nothing here is real money. */}
+            <p className="ml-auto shrink-0 pl-3 text-xs whitespace-nowrap text-ink-faint">Test network · no real money</p>
           </header>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 lg:px-8">

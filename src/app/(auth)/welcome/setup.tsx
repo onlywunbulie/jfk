@@ -60,7 +60,7 @@ export function Setup({ initialName, mcpUrl, next = "/" }: { initialName: string
       <SetupProgress step={3} />
       <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-ink">Connect your AI</h1>
       <p className="mt-3 mb-8 text-ink-muted">
-        Ask Claude for a group, a spend or a rule change in plain words. It drafts it, and you send it to a vote here. Once you allow it, it can pay your dues too. It can never vote or spend the group&rsquo;s money.
+        Ask Claude for a group, a spend or a rule change in plain words. It drafts it, and you send it to a vote here. Once you allow it, it can pay your dues too. It can never spend the group&rsquo;s money, and it only votes for you in groups where you allow it, the way you tell it.
       </p>
 
       {!showSteps ? (
