@@ -4,11 +4,12 @@ Read this first in a new session, then continue from **Next up**. Keep it curren
 update it when a feature lands or a decision is made. Product rules the user set
 are also in Claude's memory (`product-rules-nov`).
 
-_Last updated: 2026-11-25._
+_Last updated: 2026-12-21._
 
 ## Live
 
-- **Site:** https://getrallied.vercel.app (Vercel + Neon), deploys on push to `master`.
+- **Site:** https://getrallied.vercel.app (Vercel + Neon), deploys on every merge
+  to `master` (protected: PR + passing CI + the founder's merge; see below).
 - **Network:** Base Sepolia (test money only).
 - **Contracts:** v4 `JfkModule` 0xd3E740d6ec186be9e4073367dd9f54caae175Db0 and
   `JfkSetup` 0x6D418561efABD8270500aD7EA1a2f0079fCA61bE (record:
@@ -78,7 +79,22 @@ _Last updated: 2026-11-25._
 
 ## How to work here
 
-- `AGENTS.md` has the commands and rules. Commit freely; push only when the user says.
+- `AGENTS.md` has the commands and rules.
+- **Branch, PR, CI, founder merges.** `master` is protected and **every merge to
+  `master` deploys to production** (Vercel). Never push to `master`. Work on a
+  branch, push it, open a PR into `master`, and wait for CI to pass. The founder
+  merges; nobody else does. Commit freely on your branch; open the PR when the
+  work is ready for review.
 - Full `pnpm test` now takes over 10 minutes: run it in the background, or run
   the affected folders (`npx vitest run src/modules/groups ...`).
 - Contracts: `cd contracts && ~/.foundry/bin/forge test`.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every PR to `master` and on every push to
+`master`. Job `app`: `pnpm typecheck`, `pnpm lint` (no warnings allowed) and
+`pnpm test` (in-memory PGlite, no database or secrets needed, ~30 min cap). Job
+`contracts`: `forge test` in `contracts/`. It only checks; it never deploys. A
+new push to a PR cancels that PR's older run. Fix a red run before asking for a
+merge. To make CI a hard gate, `master`'s branch protection should list both jobs
+(`App (typecheck, lint, test)`, `Contracts (forge test)`) as required checks.

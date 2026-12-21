@@ -1,3 +1,10 @@
+> # ⚠️ Historical document — read [STATUS.md](./STATUS.md) instead
+>
+> This file was written in August 2026 and describes the **old Paystack, email-code
+> app**. Rallied is now onchain on Base with wallet sign-in, and the workflow, scope
+> and test counts below are out of date. [STATUS.md](./STATUS.md) is the current
+> state and how to work here. The text below is kept unchanged for the record.
+
 # JFK — Handoff
 
 **Last updated:** 13 August 2026, after payouts shipped.
