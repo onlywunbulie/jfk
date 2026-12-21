@@ -6,12 +6,13 @@ import { duesAutopay } from "@/lib/db/schema";
 import { CONTRACTS } from "@/lib/chain/addresses";
 import { erc20Abi, HELPER_POWER, jfkDuesAbi, jfkHelperAbi, jfkModuleAbi, safeAbi } from "@/lib/chain/abis";
 import { publicClient } from "@/lib/chain/client";
-import { moduleFor } from "@/lib/chain/module";
+import { moduleFor, type GroupModule } from "@/lib/chain/module";
 import { helperKey, isOldHelper, isRalliedHelper, signerForHelper } from "@/lib/chain/helper-key";
 import { Money } from "@/lib/money";
 import { everyText } from "@/lib/schedule-text";
 import { recordAudit } from "@/modules/audit/service";
 import { cyclePeriodFor } from "@/modules/contributions/schedule";
+import { duesOnBase } from "@/modules/groups/onchain-round";
 import { getGroupDetail, listMembers } from "./service";
 
 /**
@@ -45,6 +46,8 @@ interface Context {
   safe: Address;
   /** The Rallied contract this vault runs on (v3, or v2 for older groups). */
   module: Address;
+  /** The same contract with its version, for reading what a collection takes. */
+  contract: GroupModule;
   wallet: Address;
   helperKey: Address;
   group: NonNullable<Awaited<ReturnType<typeof getGroupDetail>>>;
@@ -64,7 +67,7 @@ async function contextFor(userId: string, groupId: string): Promise<ContextResul
   const safe = getAddress(group.safeAddress);
   const vault = await moduleFor(safe).catch(() => null);
   if (!vault) return { ok: false, reason: "This group runs on an older Rallied contract without automatic dues." };
-  return { ok: true, context: { safe, module: vault.address, wallet: getAddress(wallet), helperKey: key.account.address, group } };
+  return { ok: true, context: { safe, module: vault.address, contract: vault, wallet: getAddress(wallet), helperKey: key.account.address, group } };
 }
 
 /**
@@ -284,7 +287,7 @@ export type CollectResult =
 export async function collectDues(userId: string, groupId: string, when: "asked" | "schedule"): Promise<CollectResult> {
   const found = await contextFor(userId, groupId);
   if (!found.ok) return { ok: false, reason: "not_found", text: found.reason };
-  const { safe, module: moduleAddress, wallet, group } = found.context;
+  const { safe, module: moduleAddress, contract, wallet, group } = found.context;
 
   const [row] = await db
     .select()
@@ -322,10 +325,13 @@ export async function collectDues(userId: string, groupId: string, when: "asked"
     }
     if (period.dueAt.getTime() > Date.now()) return { ok: false, reason: "not_due_yet", text: "Not due yet." };
   }
-  if (balance < contribution) {
-    return await problem(row.id, "short", `Your wallet has ${usdc(balance)} and the dues are ${usdc(contribution)}. Add USDC to your wallet and it'll be collected next time.`);
+  // What the contract will take: the contribution, or (rotating, version 5) only the rest of a part-paid round.
+  const due = await duesOnBase(contract, safe, wallet, contribution);
+  if (due === null) return { ok: false, reason: "already_paid", text: "Already paid for this round." };
+  if (balance < due) {
+    return await problem(row.id, "short", `Your wallet has ${usdc(balance)} and the dues are ${usdc(due)}. Add USDC to your wallet and it'll be collected next time.`);
   }
-  if (allowance < contribution) {
+  if (allowance < due) {
     return await problem(row.id, "allowance_used_up", "The amount you approved has been used up (or the group's dues went up). Set up automatic dues again to approve more.");
   }
 
@@ -344,10 +350,10 @@ export async function collectDues(userId: string, groupId: string, when: "asked"
         groupId,
         subjectType: "group",
         subjectId: groupId,
-        after: { collectedBy: "rallied", when, amount: contribution.toString(), txHash },
+        after: { collectedBy: "rallied", when, amount: due.toString(), txHash },
       });
     });
-    return { ok: true, amount: usdc(contribution), txHash };
+    return { ok: true, amount: usdc(due), txHash };
   } catch (cause) {
     console.error("[autopay] collect failed", cause);
     return await problem(row.id, "failed", "Couldn't collect just now. Nothing was taken; it'll be tried again.");

@@ -24,6 +24,11 @@ const chain = {
   allowance: 0n,
   paidIn: {} as Record<string, bigint>,
   lastPaidAt: {} as Record<string, bigint>,
+  /** The contract version the vault runs on, and (version 5) its rotation state. */
+  version: 4,
+  rotating: false,
+  debt: {} as Record<string, bigint>,
+  roundPaid: {} as Record<string, bigint>,
 };
 
 function read({ functionName, args }: { functionName: string; args?: readonly unknown[] }) {
@@ -45,11 +50,20 @@ function read({ functionName, args }: { functionName: string; args?: readonly un
       return chain.paidIn[who] ?? 0n;
     case "lastPaidAt":
       return chain.lastPaidAt[who] ?? 0n;
+    case "getRotation":
+      return [chain.rotating, 1, 0, 0, 0n, 0, 0, 0n, 0n];
+    case "debtOf":
+      return chain.debt[who] ?? 0n;
+    case "roundPaidBy":
+      return chain.roundPaid[who] ?? 0n;
     default:
       throw new Error(`unexpected read ${functionName}`);
   }
 }
 
+vi.mock("@/lib/chain/module", async () => ({
+  moduleFor: async () => ({ address: (await import("@/lib/chain/addresses")).CONTRACTS.jfkModule, version: chain.version }),
+}));
 vi.mock("@/lib/chain/client", () => ({
   publicClient: () => ({
     readContract: async (call: { functionName: string; args?: readonly unknown[] }) => read(call),
@@ -76,6 +90,10 @@ beforeEach(async () => {
     allowance: 0n,
     paidIn: {},
     lastPaidAt: {},
+    version: 4,
+    rotating: false,
+    debt: {},
+    roundPaid: {},
   });
 });
 
@@ -132,6 +150,19 @@ describe("reading dues from Base", () => {
     expect(dues.you.short).toContain("1.5");
   });
 
+  it("version 5, rotating: judges the wallet against only the rest of a part-paid round", async () => {
+    const { amaka, groupId } = await setup();
+    Object.assign(chain, { version: 5, rotating: true, roundPaid: { [AMAKA_WALLET]: 1_500_000n }, balances: { [AMAKA_WALLET]: 500_000n } });
+    const dues = await readDues(groupId, amaka);
+    if (!dues.ok) throw new Error(dues.reason);
+    expect(dues.you).toMatchObject({ canPay: true, short: null });
+
+    chain.roundPaid = { [AMAKA_WALLET]: 2_000_000n }; // paid in full, nothing owed: nothing to pay
+    const paid = await readDues(groupId, amaka);
+    if (!paid.ok) throw new Error(paid.reason);
+    expect(paid.you.canPay).toBe(false);
+  });
+
   it("a group that isn't on Base has no dues to show", async () => {
     const { amaka, groupId } = await setup(false);
     expect(await readDues(groupId, amaka)).toEqual({ ok: false, reason: "not_on_base" });
@@ -171,6 +202,27 @@ describe("paying dues", () => {
 
     chain.closed = true;
     expect(await prepareDues(amaka, groupId)).toMatchObject({ ok: false, reason: expect.stringContaining("closed") });
+  });
+
+  it("version 5, rotating: a part-paid round asks for and approves only the rest of it", async () => {
+    const { amaka, groupId } = await setup();
+    Object.assign(chain, { version: 5, rotating: true, roundPaid: { [AMAKA_WALLET]: 500_000n } });
+    const prepared = await prepareDues(amaka, groupId);
+    if (!prepared.ok) throw new Error(prepared.reason);
+    expect(prepared.amount).toContain("1.5");
+    const approve = decodeFunctionData({ abi: erc20Abi, data: prepared.calls[0].data });
+    expect(approve).toMatchObject({ functionName: "approve", args: [CONTRACTS.jfkModule, 1_500_000n] });
+  });
+
+  it("version 5, rotating: someone owing pays the contribution (the debt first), and a paid round is refused", async () => {
+    const { amaka, groupId } = await setup();
+    Object.assign(chain, { version: 5, rotating: true, debt: { [AMAKA_WALLET]: 1_000_000n } });
+    const owing = await prepareDues(amaka, groupId);
+    if (!owing.ok) throw new Error(owing.reason);
+    expect(decodeFunctionData({ abi: erc20Abi, data: owing.calls[0].data })).toMatchObject({ args: [CONTRACTS.jfkModule, 2_000_000n] });
+
+    Object.assign(chain, { debt: {}, roundPaid: { [AMAKA_WALLET]: 2_000_000n } });
+    expect(await prepareDues(amaka, groupId)).toMatchObject({ ok: false, reason: expect.stringContaining("already paid this round") });
   });
 
   it("a group that isn't on Base says to start it first", async () => {

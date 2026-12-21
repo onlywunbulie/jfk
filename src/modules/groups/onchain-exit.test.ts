@@ -15,14 +15,17 @@ const MODULE = getAddress("0xd3E740d6ec186be9e4073367dd9f54caae175Db0");
 const chain = {
   balance: 0n,
   module: true as boolean,
+  version: 4,
   rotating: false,
   contribution: 10_000_000n,
   paidIn: {} as Record<string, bigint>,
   paidThisRound: {} as Record<string, boolean>,
+  /** Version 5: what each has put toward this round (`roundPaidBy`). */
+  roundPaid: {} as Record<string, bigint>,
   approved: {} as Record<string, boolean>,
 };
 
-vi.mock("@/lib/chain/module", () => ({ moduleFor: async () => (chain.module ? { address: MODULE, version: 4 } : null) }));
+vi.mock("@/lib/chain/module", () => ({ moduleFor: async () => (chain.module ? { address: MODULE, version: chain.version } : null) }));
 vi.mock("@/lib/chain/client", () => ({
   publicClient: () => ({
     readContract: async ({ functionName, args }: { functionName: string; args?: readonly unknown[] }) => {
@@ -43,6 +46,8 @@ vi.mock("@/lib/chain/client", () => ({
           return ["0x0", chain.contribution, 0, 0, false, [], 0n];
         case "rotationStatus":
           return [true, chain.paidThisRound[String(args?.[1])] ?? false, false, false];
+        case "roundPaidBy":
+          return chain.roundPaid[String(args?.[1])] ?? 0n;
         case "paidIn":
           return chain.paidIn[String(args?.[1])] ?? 0n;
         default:
@@ -75,7 +80,7 @@ function transfersIn(data: Hex): [string, bigint][] {
 }
 
 beforeEach(() => {
-  Object.assign(chain, { balance: 0n, module: true, rotating: false, paidIn: {}, paidThisRound: {}, approved: {} });
+  Object.assign(chain, { balance: 0n, module: true, version: 4, rotating: false, paidIn: {}, paidThisRound: {}, roundPaid: {}, approved: {} });
 });
 
 describe("the emergency exit's split", () => {
@@ -109,6 +114,16 @@ describe("the emergency exit's split", () => {
     const plan = await planExit(SAFE);
     expect(plan?.amounts).toEqual([20_000_000n, 10_000_000n, 20_000_000n]);
     expect(plan?.rule).toMatch(/this round back/i);
+  });
+
+  it("on version 5, gives a part payment back only what was paid, as closing does", async () => {
+    chain.version = 5;
+    chain.rotating = true;
+    chain.balance = 45_000_000n; // Ada paid half this round (5), Chi all of it (10), plus 30 left over
+    chain.roundPaid = { [ADA]: 5_000_000n, [CHI]: 10_000_000n };
+    const plan = await planExit(SAFE);
+    expect(plan?.amounts).toEqual([15_000_000n, 10_000_000n, 20_000_000n]);
+    expect(plan?.amounts.reduce((a, b) => a + b, 0n)).toBe(45_000_000n);
   });
 
   it("splits equally when Rallied's contract can't be read", async () => {
