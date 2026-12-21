@@ -12,7 +12,8 @@ import {JfkBase, MockUSDC} from "./JfkBase.sol";
  * Drives one rotating group through random sequences of what really happens:
  * people pay or don't, time passes, payouts go out, friends cover debts,
  * people leave, automatic dues go on and off (version 4: no automatic dues,
- * no collecting). It counts every dollar in and out.
+ * no collecting), friends cover part of a debt, and the group votes a new
+ * amount (version 5: part payments). It counts every dollar in and out.
  */
 contract RotationHandler is Test {
     JfkModule internal module;
@@ -24,6 +25,8 @@ contract RotationHandler is Test {
 
     uint256 public payouts;
     uint256 public covers;
+    uint256 public partCovers;
+    uint256 public newAmounts;
     address public friend = makeAddr("friend");
 
     constructor(JfkModule module_, MockUSDC usdc_, address safe_, address[] memory people_) {
@@ -33,12 +36,15 @@ contract RotationHandler is Test {
         people = people_;
     }
 
+    /// Pays at the group's current amount (it changes by vote between cycles).
     function pay(uint256 who) external {
         address member = people[who % people.length];
-        usdc.mint(member, CONTRIBUTION);
+        (, uint256 contribution,,,,,) = module.getGroup(safe);
+        usdc.mint(member, contribution);
         vm.startPrank(member);
-        usdc.approve(address(module), CONTRIBUTION);
+        usdc.approve(address(module), contribution);
         try module.contribute(safe) {} catch {}
+        usdc.approve(address(module), 0);
         vm.stopPrank();
     }
 
@@ -62,6 +68,37 @@ contract RotationHandler is Test {
         module.coverDebt(safe, debtor, owed);
         vm.stopPrank();
         covers++;
+    }
+
+    /// A friend covers any part of a debt, so debts stop being whole contributions.
+    function coverPart(uint256 who, uint256 part) external {
+        address debtor = people[who % people.length];
+        uint256 owed = module.debtOf(safe, debtor);
+        if (owed == 0) return;
+        uint256 amount = bound(part, 1, owed);
+        usdc.mint(friend, amount);
+        vm.startPrank(friend);
+        usdc.approve(address(module), amount);
+        module.coverDebt(safe, debtor, amount);
+        vm.stopPrank();
+        if (amount < owed) partCovers++;
+        else covers++;
+    }
+
+    /// Everyone votes a new amount; it takes effect when the next cycle starts.
+    function changeContribution(uint256 amount) external {
+        amount = bound(amount, 1e6, 100e6);
+        address[] memory owners = Safe(payable(safe)).getOwners();
+        vm.prank(owners[0]);
+        try module.propose(safe, JfkModule.Action.CHANGE_CONTRIBUTION, abi.encode(amount)) returns (uint256 id) {
+            for (uint256 i = 0; i < owners.length; i++) {
+                vm.prank(owners[i]);
+                try module.vote(safe, id, JfkModule.Choice.YES) {} catch {}
+            }
+            try module.execute(safe, id) {
+                newAmounts++;
+            } catch {}
+        } catch {}
     }
 
     /// Turns a member's automatic dues on (a helper that may collect) or off.
@@ -118,6 +155,7 @@ contract RotationInvariantTest is JfkBase {
     /// Shows each run reached real payouts and debts, so passing means something.
     function afterInvariant() external view {
         console2.log("payouts", handler.payouts(), "debts covered", handler.covers());
+        console2.log("part covers", handler.partCovers(), "new amounts voted", handler.newAmounts());
     }
 
     /// Money owed is always owed to someone: every debt matches a shortfall, as getShortfalls lists them.
@@ -146,6 +184,33 @@ contract RotationInvariantTest is JfkBase {
     function invariant_theVaultHoldsOnlyThisRound() public view {
         (,,,,,,, uint256 roundPot,) = module.getRotation(safe);
         assertEq(usdc.balanceOf(safe), roundPot);
+    }
+
+    /**
+     * Version 5: a round counts as paid only once all of it is in. Whoever is
+     * marked paid put in exactly the contribution; anyone else, less; and
+     * this round's pot is exactly what was put toward it, so a closing
+     * refund or a payout can never take one member's money for another.
+     */
+    function invariant_aRoundIsPaidOnlyWhenAllOfItIsIn() public view {
+        (, uint256 contribution,,,,,) = module.getGroup(safe);
+        (,,,,,,, uint256 roundPot,) = module.getRotation(safe);
+        (address[] memory order,) = module.getOrder(safe);
+        uint256 paidInFull;
+        uint256 credited;
+        for (uint256 i = 0; i < order.length; i++) {
+            (, bool paid,,) = module.rotationStatus(safe, order[i]);
+            uint256 part = module.roundPaidBy(safe, order[i]);
+            if (paid) {
+                paidInFull++;
+                assertEq(part, contribution, "marked paid with less than the contribution");
+            } else {
+                assertLt(part, contribution, "a full payment not marked paid");
+            }
+            credited += part;
+        }
+        assertGe(roundPot, contribution * paidInFull, "the pot is short of what the paid rounds promise");
+        assertEq(credited, roundPot, "the pot is exactly what was put toward this round");
     }
 
     /**

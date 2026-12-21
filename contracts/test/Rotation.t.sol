@@ -489,4 +489,177 @@ contract RotationTest is JfkBase {
         assertEq(amounts[0], CONTRIBUTION);
         assertEq(totalShortOf(safe), CONTRIBUTION);
     }
+
+    // --- part payments: a round counts as paid only once all of it is in (version 5) ---
+
+    /// Pays whatever `contribute` takes from `member` right now, at the group's current amount. Returns what it took.
+    function payDues(address member) internal returns (uint256 taken) {
+        (, uint256 contribution,,,,,) = module.getGroup(safe);
+        usdc.mint(member, contribution);
+        uint256 before = usdc.balanceOf(member);
+        vm.startPrank(member);
+        usdc.approve(address(module), contribution);
+        module.contribute(safe);
+        usdc.approve(address(module), 0);
+        vm.stopPrank();
+        taken = before - usdc.balanceOf(member);
+    }
+
+    function coverFor(address debtor, uint256 amount) internal {
+        address friend = makeAddr("friend");
+        usdc.mint(friend, amount);
+        vm.startPrank(friend);
+        usdc.approve(address(module), amount);
+        module.coverDebt(safe, debtor, amount);
+        vm.stopPrank();
+    }
+
+    function paidThisRound(address member) internal view returns (bool paid) {
+        (, paid,,) = module.rotationStatus(safe, member);
+    }
+
+    /**
+     * (a) A friend covers half of a debt. The debtor's next payment clears
+     * the other half, and only what's left counts toward this round: half a
+     * contribution isn't the round paid, and it must not leave the holder short.
+     */
+    function test_aPartlyCoveredDebtLeavesThisRoundPartlyPaid() public {
+        test_aMissPaysWhatsInAndRecordsThePublicDebt(); // people[3] owes people[0] one contribution
+        coverFor(people[3], CONTRIBUTION / 2);
+        contributeAs(safe, people[0]);
+        contributeAs(safe, people[1]);
+        contributeAs(safe, people[2]);
+
+        uint256 shortBefore = usdc.balanceOf(people[0]);
+        contributeAs(safe, people[3]);
+        assertEq(
+            usdc.balanceOf(people[0]) - shortBefore, CONTRIBUTION / 2, "the rest of the debt goes to whoever was short"
+        );
+        assertEq(module.debtOf(safe, people[3]), 0);
+        assertFalse(paidThisRound(people[3]), "half a contribution isn't this round's dues");
+        assertEq(module.roundPaidBy(safe, people[3]), CONTRIBUTION / 2, "the half is on record for this round");
+
+        // Round 2 is people[1]'s. They get what came in; people[3] owes them the missing half.
+        dueNow();
+        vm.expectRevert(RotationLib.NotDueYet.selector);
+        module.payTurn(safe);
+        vm.warp(block.timestamp + GRACE);
+        uint256 holderBefore = usdc.balanceOf(people[1]);
+        module.payTurn(safe);
+        assertEq(usdc.balanceOf(people[1]) - holderBefore, 3 * CONTRIBUTION + CONTRIBUTION / 2, "what came in");
+        assertEq(module.debtOf(safe, people[3]), CONTRIBUTION / 2, "the missing half is owed");
+        (address[] memory creditors, uint256[] memory amounts) = module.getShortfalls(safe);
+        assertEq(creditors.length, 1);
+        assertEq(creditors[0], people[1], "to this round's holder");
+        assertEq(amounts[0], CONTRIBUTION / 2);
+        assertEq(balanceOf(safe), 0);
+    }
+
+    /// After a part payment, paying again takes only the rest of this round, never more.
+    function test_payingTheRestOfAPartPaidRoundTakesOnlyWhatsDue() public {
+        test_aMissPaysWhatsInAndRecordsThePublicDebt();
+        coverFor(people[3], CONTRIBUTION / 2);
+        contributeAs(safe, people[0]);
+        contributeAs(safe, people[1]);
+        contributeAs(safe, people[2]);
+        contributeAs(safe, people[3]);
+
+        assertEq(payDues(people[3]), CONTRIBUTION / 2, "only the rest of this round");
+        assertTrue(paidThisRound(people[3]));
+        assertEq(module.roundPaidBy(safe, people[3]), CONTRIBUTION);
+        assertEq(balanceOf(safe), 4 * CONTRIBUTION);
+
+        usdc.mint(people[3], CONTRIBUTION);
+        vm.startPrank(people[3]);
+        usdc.approve(address(module), CONTRIBUTION);
+        vm.expectRevert(RotationLib.AlreadyPaid.selector);
+        module.contribute(safe);
+        vm.stopPrank();
+
+        dueNow();
+        uint256 holderBefore = usdc.balanceOf(people[1]);
+        module.payTurn(safe);
+        assertEq(usdc.balanceOf(people[1]) - holderBefore, 4 * CONTRIBUTION, "a full pot, on time");
+        assertEq(module.debtOf(safe, people[3]), 0);
+    }
+
+    /**
+     * (b) The amount goes up by vote while someone owes at the old amount.
+     * Their first payment at the new amount clears the old debt; the rest is
+     * only part of the new round.
+     */
+    function test_aDebtAtTheOldAmountLeavesTheNewRoundPartlyPaid() public {
+        uint256 id = proposeAs(people[0], safe, JfkModule.Action.CHANGE_CONTRIBUTION, abi.encode(2 * CONTRIBUTION));
+        voteYes(people, safe, id, 4);
+        module.execute(safe, id);
+
+        for (uint256 i = 0; i < 3; i++) {
+            everyonePays();
+            dueNow();
+            module.payTurn(safe);
+        }
+        // The cycle's last round: people[2] (already paid out) misses, and owes people[3] at the old amount.
+        contributeAs(safe, people[0]);
+        contributeAs(safe, people[1]);
+        contributeAs(safe, people[3]);
+        dueNow();
+        vm.warp(block.timestamp + GRACE);
+        module.payTurn(safe);
+        assertEq(module.debtOf(safe, people[2]), CONTRIBUTION);
+        (, uint256 contribution,,,,,) = module.getGroup(safe);
+        assertEq(contribution, 2 * CONTRIBUTION, "the new amount from this cycle");
+        address holder = order()[0];
+
+        payDues(people[0]);
+        payDues(people[1]);
+        payDues(people[3]);
+        uint256 shortBefore = usdc.balanceOf(people[3]);
+        assertEq(payDues(people[2]), 2 * CONTRIBUTION);
+        assertEq(usdc.balanceOf(people[3]) - shortBefore, CONTRIBUTION, "the old debt is paid off first");
+        assertEq(module.debtOf(safe, people[2]), 0);
+        assertFalse(paidThisRound(people[2]), "one contribution of two isn't this round's dues");
+
+        dueNow();
+        vm.warp(block.timestamp + GRACE);
+        uint256 holderBefore = usdc.balanceOf(holder);
+        module.payTurn(safe);
+        assertEq(usdc.balanceOf(holder) - holderBefore, 3 * 2 * CONTRIBUTION + CONTRIBUTION, "what came in");
+        assertEq(module.debtOf(safe, people[2]), CONTRIBUTION, "the rest of the round is owed");
+        assertEq(totalShortOf(safe), CONTRIBUTION);
+        assertEq(balanceOf(safe), 0);
+    }
+
+    /**
+     * (c) The group closes mid-round. Someone who paid only part of this
+     * round gets back only that part, never a full contribution taken from
+     * someone else's payment.
+     */
+    function test_closingGivesAPartPaymentBackOnlyWhatWasPaid() public {
+        everyonePays();
+        dueNow();
+        module.payTurn(safe);
+        // Round 2: people[0] (already paid out, so they keep their place) misses and owes people[1].
+        contributeAs(safe, people[1]);
+        contributeAs(safe, people[2]);
+        contributeAs(safe, people[3]);
+        dueNow();
+        vm.warp(block.timestamp + GRACE);
+        module.payTurn(safe);
+        assertEq(order()[0], people[0]);
+
+        // Round 3: half the debt covered, then people[0] pays (half to the debt, half to this round); people[3] pays in full.
+        coverFor(people[0], CONTRIBUTION / 2);
+        contributeAs(safe, people[0]);
+        contributeAs(safe, people[3]);
+        assertEq(balanceOf(safe), CONTRIBUTION + CONTRIBUTION / 2);
+
+        uint256 id = proposeAs(people[0], safe, JfkModule.Action.CLOSE_GROUP, "");
+        voteYes(people, safe, id, 4);
+        uint256 partBefore = usdc.balanceOf(people[0]);
+        uint256 fullBefore = usdc.balanceOf(people[3]);
+        module.execute(safe, id);
+        assertEq(usdc.balanceOf(people[0]) - partBefore, CONTRIBUTION / 2, "back only what they paid into this round");
+        assertEq(usdc.balanceOf(people[3]) - fullBefore, CONTRIBUTION, "a full payment comes back in full");
+        assertEq(balanceOf(safe), 0);
+    }
 }
