@@ -32,8 +32,13 @@ variable at a `postgresql://` server and `src/lib/db` switches drivers.
 > both gives an out-of-memory crash rather than a clear error. This restriction
 > disappears the moment `DATABASE_URL` points at a real server.
 
-With no `RESEND_API_KEY`, sign-in codes print to the dev terminal and are shown
-on the sign-in screen. Nothing is emailed.
+Sign-in is wallet-only (Base Account, `src/app/(auth)/sign-in`). The old
+email-code parts of `src/modules/identity` (and `src/lib/email.ts`) are no longer wired
+to any screen; Paystack and Resend are legacy (see `.env.example`).
+
+`master` is protected and every merge to it deploys to production. Work on a
+branch and open a PR; CI (`.github/workflows/ci.yml`) must pass, and the founder
+merges. See `STATUS.md`.
 
 ## Commands
 
