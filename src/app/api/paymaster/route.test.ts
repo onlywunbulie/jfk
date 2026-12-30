@@ -11,7 +11,9 @@ vi.mock("@/lib/env", () => ({
 }));
 
 // Takes the URL and request like fetch; the tests read them back from mock.calls.
-const upstream = vi.fn(async (..._fetchArgs: unknown[]) => Response.json({ jsonrpc: "2.0", id: 1, result: { paymasterAndData: "0x00" } }));
+// Typing the mock as fetch itself (rather than naming unused arguments) keeps
+// mock.calls[n][0] typed without leaving an unused parameter for lint.
+const upstream = vi.fn<typeof fetch>(async () => Response.json({ jsonrpc: "2.0", id: 1, result: { paymasterAndData: "0x00" } }));
 vi.stubGlobal("fetch", upstream);
 
 const { POST, OPTIONS } = await import("./route");

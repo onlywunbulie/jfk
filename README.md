@@ -13,7 +13,7 @@ an admin, not the owner, not me.
 
 ## What works today
 
-- Sign in with an emailed code, no password
+- Sign in with a Base Account wallet, no password and no email
 - Create a group by answering a few questions, as either **save together** (money builds up and
   leaves only by vote) or **take turns** (each round, one person collects the whole pot)
 - Invite friends with a link
@@ -34,8 +34,8 @@ pnpm db:seed                 # two groups and four users
 pnpm dev
 ```
 
-Sign in as `geoffrey@jfk.test`. With no email provider set up, the sign-in code shows in the
-terminal and on the sign-in page.
+Sign-in is by Base Account wallet only (there are no email codes), so open the app and connect a
+wallet. `pnpm db:seed` also prints session cookies for its test users.
 
 There's no database to install: locally it runs PGlite, which is real Postgres running inside
 Node. Stop `pnpm dev` before running `db:migrate`, `db:reset` or `db:seed`, because only one

@@ -1,0 +1,74 @@
+# CI for pull requests and for master.
+#
+# Every merge to master deploys to production (Vercel's Git integration), so
+# this workflow is the gate: a PR should not be merged until it is green. It
+# only checks things. It never deploys, never touches Vercel or Neon, and needs
+# no GitHub secrets: tests run on an in-memory Postgres (PGlite).
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+# A newer push to the same PR cancels the older run. Runs on master are never
+# cancelled, so every commit that deployed has a finished result.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: App (typecheck, lint, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Values only, from .env.example and src/test/setup.ts. Nothing here is a
+      # real secret. DATABASE_URL is memory:// (not .env.example's on-disk
+      # PGlite path) so every test suite gets its own throwaway database.
+      DATABASE_URL: "memory://"
+      APP_URL: "http://localhost:3000"
+      SESSION_SECRET: "ci-only-secret-that-is-definitely-long-enough-to-pass"
+      RESEND_API_KEY: ""
+      PAYSTACK_SECRET_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      # No `version:` input: the action reads `packageManager` from package.json.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint --max-warnings 0
+
+      - name: Test
+        run: pnpm test
+
+  contracts:
+    name: Contracts (forge test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # forge-std, OpenZeppelin and Safe are git submodules under contracts/lib.
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@v1
+
+      - name: forge test
+        working-directory: contracts
+        run: forge test

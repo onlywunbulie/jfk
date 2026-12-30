@@ -76,6 +76,14 @@ const serverEnvSchema = z.object({
    */
   NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().optional(),
   VAPID_PRIVATE_KEY: z.string().optional(),
+  /**
+   * Shared secret for `/api/cron/[job]` (Vercel Cron sends it as
+   * `Authorization: Bearer <CRON_SECRET>`) and for the extra detail in
+   * `/api/health`. Optional: unset, the cron route refuses every request and
+   * health reports the daily job as not set up. Both routes read it straight
+   * from `process.env`, so they never depend on the rest of the config.
+   */
+  CRON_SECRET: z.string().optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
