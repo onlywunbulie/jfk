@@ -613,6 +613,10 @@ Decided 21 October 2026. Two pieces, both built on one rule: **AI helps people, 
 the group's money, never votes, and never signs for anyone.** Every money decision still needs a
 human's passkey.
 
+> **Update (December 2026):** members can now let Claude vote for them, one group at a time
+> (`/ai-votes/<group>`). Claude still never spends the group's money or signs for anyone. See
+> STATUS.md.
+
 ### The group agent: a wallet the contract keeps in check
 
 Each group gets an agent with its own wallet on Base (Coinbase AgentKit). The module gives that

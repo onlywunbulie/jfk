@@ -75,6 +75,7 @@ export default async function AuthorizePage({ searchParams }: PageProps<"/oauth/
               "Prepare drafts for you to send: spends, rule and role changes",
               "Create groups and invite links, and start groups on Base",
               "Pay your dues into your group's vault, once you've allowed it in your wallet",
+              "Vote for you, only in groups where you turn it on. It's told to vote only as you say, and a vote can't be undone",
             ].map((item) => (
               <li key={item} className="flex gap-2">
                 <span aria-hidden="true" className="text-inflow">✓</span>
@@ -86,7 +87,7 @@ export default async function AuthorizePage({ searchParams }: PageProps<"/oauth/
         <section>
           <h2 className="text-sm text-ink-muted">It won&rsquo;t be able to</h2>
           <ul className="mt-3 space-y-2 text-sm">
-            {["Spend, or send money anywhere but your own dues", "Vote", "Send a draft: only you can, with a tap"].map((item) => (
+            {["Spend, or send money anywhere but your own dues", "Send a draft: only you can, with a tap"].map((item) => (
               <li key={item} className="flex gap-2">
                 <span aria-hidden="true" className="text-ink-faint">✗</span>
                 <span className="text-ink-muted">{item}</span>
