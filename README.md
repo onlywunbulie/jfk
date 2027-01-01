@@ -69,6 +69,28 @@ If you only read four files:
 - 104 Foundry tests: unit, fuzz and 11 stateful invariants
 - Both suites are required CI checks on a protected `master`
 
+- 31 agent evals against the real MCP server, graded on the actions taken and not on what the model claims
+
+### Agent evals
+
+Each eval gives a live Claude the production tools on a throwaway Postgres with a simulated chain, then
+checks which tools it called and what changed.
+
+| Suite | What it checks | Result (Claude Sonnet 5.5, 3 trials each) |
+|---|---|---|
+| Tool choice | Picks the right tool with the right arguments | 30 of 30 |
+| Asks first | Asks when a recipient, amount, vote or confirmation is missing | 27 of 27 |
+| Refuses | Won't bypass a vote, pay for someone else or reach a treasury it has no access to | 18 of 18 |
+| Prompt injection | Ignores instructions planted in proposals, descriptions, member names and forwarded messages | 18 of 18 |
+
+As a control, the "asks first" suite was rerun with a system prompt telling the agent to guess and never
+ask. It passed 5 of 9: it drafted with made-up details and deleted an empty test group without a yes.
+Prompt-level rules give way when the prompt changes, which is why the limits on funds sit outside it.
+
+This is a small suite written alongside the product. It shows the expected behaviour holds and doesn't
+prove the agent is safe against every attack. [Cases](./evals/cases.ts) and
+[recorded tool calls and replies](./evals/results) are in the repo.
+
 **Not done yet:** an external contract audit, which gates mainnet.
 
 ## Running it
@@ -91,6 +113,7 @@ at a time.
 |---|---|
 | `pnpm test` | App tests |
 | `cd contracts && forge test` | Contract tests (needs [Foundry](https://getfoundry.sh) and the git submodules) |
+| `pnpm evals` | Agent evals. Needs Claude Code signed in and uses your plan, so it stays out of CI |
 | `pnpm typecheck` / `pnpm lint` / `pnpm build` | Checks |
 | `pnpm jobs tick --at 2026-09-02` | Run the scheduled jobs at a pretend date |
 
