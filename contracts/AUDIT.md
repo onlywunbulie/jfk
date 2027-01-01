@@ -50,7 +50,8 @@ the 24 KB limit, which is why some code lives in the libraries.
 
 **Commit:** the version to review is pinned when the engagement starts.
 Version 4 was completed at `aeee702` (2026-11-26); `VERSION` was corrected
-to `"4"` right after it (see §8).
+to `"4"` right after it (see §8). Version 5 (not deployed) fixes the
+part-payment finding in §11; see `NEXT-VERSION.md`.
 
 **Out of scope:** Safe itself (audited v1.4.1, used unmodified),
 OpenZeppelin 5.7.0 (`IERC20`, `SafeERC20`, `ReentrancyGuard`), USDC, and
@@ -86,7 +87,7 @@ proxy factory, the L2 singleton and `JfkSetup`, exactly as on chain.
 | Actor | Can | Cannot |
 |---|---|---|
 | **A member** (Safe owner) | Pay in; propose; vote; name, change or revoke their own helper; leave | Move money alone; vote twice; vote on proposals opened before they joined |
-| **A member's helper key** | Only what its member granted (`POWER_PROPOSE`, `POWER_VOTE`, `POWER_COLLECT`), until it expires (366 days at most). Its vote is the member's one vote, not an extra one. `collect` pulls exactly the contribution from the member into the Safe, at most once per `payGap` | Name a helper; move money anywhere except from its member into their own group's Safe; act after its member leaves, is removed or changes wallet (wiped) |
+| **A member's helper key** | Only what its member granted (`POWER_PROPOSE`, `POWER_VOTE`, `POWER_COLLECT`), until it expires (366 days at most). Its vote is the member's one vote, not an extra one. `collect` pulls exactly the contribution from the member into the Safe (version 5, rotating: only the rest of a part-paid round, never more), at most once per `payGap` | Name a helper; move money anywhere except from its member into their own group's Safe; act after its member leaves, is removed or changes wallet (wiped) |
 | **Anyone** | `execute` an approved proposal; `payTurn` when a round is due; `coverDebt` for any member, with their own tokens | Choose who gets paid: the contract decides |
 | **All members together** | Act on the Safe directly (threshold = every owner): the emergency exit, which works even without the module | |
 | **Rallied** | Holds the helper key members choose to name; runs the daily job that calls `collect` and `payTurn`; pays network fees | Anything a helper or anyone else couldn't. There is no owner, admin, pause or upgrade |
@@ -102,7 +103,10 @@ They are meant to be called from `JfkSetup` during `Safe.setup`.
 through `_takeContribution`. That function pulls exactly the contribution
 with `safeTransferFrom`, refuses fee-on-transfer tokens by checking the
 balance change, and records `paidIn` and `lastPaidAt`. In a rotating group it
-settles the member's debt first, then counts toward this round.
+settles the member's debt first, then counts toward this round. (Version 5:
+in a rotating group it pulls `RotationLib.due`, which is the contribution
+unless part of this round is already paid, then only the rest; the round is
+marked paid only once all of it is in. See §11.)
 
 **Out (shared pot):** an approved `SPEND`; a refund to a member voted out
 (their share of the pot in proportion to what they paid in, never more than
@@ -133,7 +137,7 @@ Shared pots (`Money.invariant.t.sol`):
 2. Money leaves only three ways: an approved spend, a refund, or closing.
 3. A spend pays exactly what was approved.
 4. A refund never exceeds what that member paid in.
-5. A helper collects exactly one contribution, never two inside one payment gap.
+5. A helper collects exactly one contribution (version 5, rotating: never more than one), never two inside one payment gap.
 6. Signing on the Safe directly always needs every member.
 7. What members have paid in is always backed by what actually came in.
 
@@ -143,6 +147,10 @@ Rotating groups (`Rotation.invariant.t.sol`):
 10. Every unit of USDC is with a member, a friend who covered a debt, or the
     vault. Never the module, never anyone else.
 11. Nobody ever loses or holds two places in the payout order.
+12. (Version 5) A round counts as paid only once all of it is in: everyone
+    marked paid put in exactly the contribution, everyone else less, and the
+    round's pot is exactly the sum of what each put toward it
+    (`invariant_aRoundIsPaidOnlyWhenAllOfItIsIn`).
 
 Voting (`Tally.fuzz.t.sol`): the contract and the app agree on every
 outcome; a "no" vote never helps a proposal pass.
@@ -239,3 +247,20 @@ No mainnet deployment exists; it waits on this review.
   the risk table (§15) and the rotating-group rules (§10).
 - `NEXT-VERSION.md`: what changed in v4 and what's queued for later.
 - The NatSpec in each source file, which states each rule in plain words.
+
+## 11. Findings fixed since version 4
+
+1. **A part payment marked a whole round paid** (rotating groups; fixed in
+   version 5, not deployed). `RotationLib.credit` repaid a debt first and
+   then set `paidRound = round + 1` with whatever was left, even when that
+   was less than the contribution. Reachable two ways: `coverDebt` of part
+   of a debt, then a contribution; or a `CHANGE_CONTRIBUTION` upward while
+   someone owed at the old amount. Effects: the round's holder was paid short
+   with no debt or shortfall recorded (invariant 8 still held, so it went
+   unnoticed), and `refundRound` paid that member a full contribution out of
+   other members' payments. Version 5 records the leftover as part of the
+   round (`partPaid`/`partRound`, readable through `roundPaidBy`), takes only
+   the rest on the next payment (`due`), turns whatever is still missing at
+   payout into a debt to the holder, and refunds exactly what each paid on
+   closing. Tests: `Rotation.t.sol` (the three scenarios, and paying the
+   rest) and invariant 12. Groups on v3/v4 keep the bug until they move.

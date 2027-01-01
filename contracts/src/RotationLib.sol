@@ -35,9 +35,15 @@ import {SafeOps} from "./SafeOps.sol";
  *     still owing goes to the back. Members leaving, and new members joining,
  *     only take effect between cycles, so every cycle is paid in full by
  *     the people it pays out to. A member who owes can be voted out at once.
+ *  6. (Version 5.) A round counts as paid only once all of it is in. When a
+ *     payment first clears a debt, what's left is recorded as part of this
+ *     round; the next payment takes only the rest. Whatever part is still
+ *     missing at payout time becomes a debt, like any miss.
  *
- * Invariant (tested): the sum of every `debt`, past members included, equals
- * the sum of open shortfalls. Money owed is always owed to someone.
+ * Invariants (tested): the sum of every `debt`, past members included, equals
+ * the sum of open shortfalls, so money owed is always owed to someone; and
+ * this round's pot is exactly what each member has put toward it (the full
+ * contribution for everyone marked paid, the part paid for everyone else).
  */
 library RotationLib {
     struct Shortfall {
@@ -72,6 +78,9 @@ library RotationLib {
         mapping(address => uint256) debt;
         mapping(address => bool) collected;
         mapping(address => bool) leaving;
+        /// Version 5: part of a round paid by someone who hasn't paid all of it, and which round (`round + 1`) it was for.
+        mapping(address => uint256) partPaid;
+        mapping(address => uint32) partRound;
     }
 
     /// JfkModule.POWER_COLLECT: the power that lets a helper collect dues, i.e. automatic dues.
@@ -95,6 +104,7 @@ library RotationLib {
     error NotDueYet();
     error InvalidOrder();
     error NoDebt();
+    error Overpaid();
 
     // -------------------------------------------------------------------
     // Setting up
@@ -125,17 +135,36 @@ library RotationLib {
     // Paying in
     // -------------------------------------------------------------------
 
-    /// Refuses a payment that has nowhere to go: from someone waiting to join, or a second one this round.
-    function checkCanPay(State storage s, address member) external view {
+    /**
+     * What a payment from `member` takes now: the contribution, or, once part
+     * of this round is paid, only the rest of it, so nobody ever pays more
+     * than the contribution or more than they owe plus this round. Refuses a
+     * payment that has nowhere to go: from someone waiting to join, or once
+     * this round is paid and nothing is owed.
+     */
+    function due(State storage s, address member, uint256 contribution) external view returns (uint256) {
         if (!s.inOrder[member]) revert NotInRotation();
-        if (s.debt[member] == 0 && s.paidRound[member] == s.round + 1) revert AlreadyPaid();
+        uint256 owed = s.debt[member];
+        uint256 rest = contribution - roundPaid(s, member, contribution);
+        if (owed == 0 && rest == 0) revert AlreadyPaid();
+        return owed + rest < contribution ? owed + rest : contribution;
+    }
+
+    /// What `member` has put toward this round: the contribution once it's paid in full, otherwise the part paid so far.
+    function roundPaid(State storage s, address member, uint256 contribution) public view returns (uint256) {
+        uint32 thisRound = s.round + 1;
+        if (s.paidRound[member] == thisRound) return contribution;
+        return s.partRound[member] == thisRound ? s.partPaid[member] : 0;
     }
 
     /**
-     * A payment has arrived in the Safe. It settles the member's debt first
-     * (paid on to whoever was short); otherwise it's this round's dues.
+     * A payment of `due` has arrived in the Safe. It settles the member's
+     * debt first (paid on to whoever was short). What's left counts toward
+     * this round, and the round is marked paid only once all of it is in.
      */
-    function credit(State storage s, address safe, IERC20 token, address member, uint256 amount) external {
+    function credit(State storage s, address safe, IERC20 token, address member, uint256 amount, uint256 contribution)
+        external
+    {
         uint256 owed = s.debt[member];
         if (owed > 0) {
             uint256 repay = amount < owed ? amount : owed;
@@ -143,9 +172,18 @@ library RotationLib {
             amount -= repay;
             if (amount == 0) return;
         }
-        // Whatever is left over after a debt counts toward this round.
-        s.paidRound[member] = s.round + 1;
+        uint32 thisRound = s.round + 1;
+        uint256 total = roundPaid(s, member, contribution) + amount;
+        // `due` never asks for more than the rest of the round; this only guards that.
+        if (total > contribution) revert Overpaid();
         s.roundPot += amount;
+        if (total == contribution) {
+            s.paidRound[member] = thisRound;
+            s.partPaid[member] = 0;
+        } else {
+            s.partPaid[member] = total;
+            s.partRound[member] = thisRound;
+        }
     }
 
     /**
@@ -190,10 +228,13 @@ library RotationLib {
         }
         if (lateCount > 0 && block.timestamp < uint256(s.nextPayoutAt) + s.grace) revert NotDueYet();
 
-        uint256 missing = lateCount * nextContribution;
+        // Each late payer owes what they haven't put in this round (a part payment is already in the pot).
+        uint256 missing;
         for (uint256 i = 0; i < lateCount; i++) {
-            s.debt[late[i]] += nextContribution;
-            emit DebtRecorded(safe, late[i], nextContribution, thisRound);
+            uint256 short_ = nextContribution - roundPaid(s, late[i], nextContribution);
+            missing += short_;
+            s.debt[late[i]] += short_;
+            emit DebtRecorded(safe, late[i], short_, thisRound);
         }
         if (missing > 0) s.shortfalls.push(Shortfall({creditor: holder, amount: missing}));
 
@@ -340,11 +381,15 @@ library RotationLib {
         }
         s.inOrder[newWallet] = s.inOrder[oldWallet];
         s.paidRound[newWallet] = s.paidRound[oldWallet];
+        s.partPaid[newWallet] = s.partPaid[oldWallet];
+        s.partRound[newWallet] = s.partRound[oldWallet];
         s.debt[newWallet] = s.debt[oldWallet];
         s.collected[newWallet] = s.collected[oldWallet];
         s.leaving[newWallet] = s.leaving[oldWallet];
         s.inOrder[oldWallet] = false;
         s.paidRound[oldWallet] = 0;
+        s.partPaid[oldWallet] = 0;
+        s.partRound[oldWallet] = 0;
         s.debt[oldWallet] = 0;
         s.collected[oldWallet] = false;
         s.leaving[oldWallet] = false;
@@ -385,17 +430,21 @@ library RotationLib {
     // Closing
     // -------------------------------------------------------------------
 
-    /// The group closes mid-round: everyone who paid this round gets it back.
+    /**
+     * The group closes mid-round: everyone gets back exactly what they put
+     * toward this round, a part payment included (version 5). The pot is
+     * exactly the sum of those, so nobody's refund comes out of someone
+     * else's payment; anything left would be split with the rest on closing.
+     */
     function refundRound(State storage s, address safe, IERC20 token, uint256 contribution) external {
-        uint32 thisRound = s.round + 1;
         uint256 pot = s.roundPot;
         for (uint256 i = 0; i < s.order.length && pot > 0; i++) {
             address m = s.order[i];
-            if (s.paidRound[m] == thisRound) {
-                uint256 back = contribution < pot ? contribution : pot;
-                pot -= back;
-                _pay(safe, token, m, back);
-            }
+            uint256 back = roundPaid(s, m, contribution);
+            if (back > pot) back = pot;
+            if (back == 0) continue;
+            pot -= back;
+            _pay(safe, token, m, back);
         }
         s.roundPot = 0;
     }

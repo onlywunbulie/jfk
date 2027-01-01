@@ -26,6 +26,11 @@ const chain = {
   allowance: 12_000_000n,
   receipt: "success" as "success" | "reverted",
   collected: [] as unknown[],
+  /** The contract version the vault runs on, and (version 5) the member's rotation state. */
+  version: 4,
+  rotating: false,
+  debt: 0n,
+  roundPaid: 0n,
 };
 
 function read({ functionName }: { functionName: string }) {
@@ -47,11 +52,20 @@ function read({ functionName }: { functionName: string }) {
       return chain.balance;
     case "allowance":
       return chain.allowance;
+    case "getRotation":
+      return [chain.rotating, 1, 0, 0, 0n, 0, 0, 0n, 0n];
+    case "debtOf":
+      return chain.debt;
+    case "roundPaidBy":
+      return chain.roundPaid;
     default:
       throw new Error(`unexpected read ${functionName}`);
   }
 }
 
+vi.mock("@/lib/chain/module", async () => ({
+  moduleFor: async () => ({ address: (await import("@/lib/chain/addresses")).CONTRACTS.jfkModule, version: chain.version }),
+}));
 vi.mock("@/lib/chain/client", () => ({
   publicClient: () => ({
     readContract: async (call: { functionName: string }) => read(call),
@@ -92,6 +106,10 @@ beforeEach(async () => {
     allowance: 12_000_000n,
     receipt: "success",
     collected: [],
+    version: 4,
+    rotating: false,
+    debt: 0n,
+    roundPaid: 0n,
   });
 });
 
@@ -214,6 +232,20 @@ describe("collecting", () => {
     chain.allowance = 0n;
     expect(await collectDues(amaka, groupId, "asked")).toMatchObject({ ok: false, reason: "allowance_used_up" });
     expect(chain.collected).toEqual([]);
+  });
+
+  it("version 5, rotating: checks the wallet and approval against only the rest of a part-paid round", async () => {
+    const { amaka, groupId } = await setup();
+    await turnOn(amaka, groupId);
+    Object.assign(chain, { version: 5, rotating: true, roundPaid: 600_000n, balance: 400_000n, allowance: 400_000n });
+    const paid = await collectDues(amaka, groupId, "asked");
+    expect(paid).toMatchObject({ ok: true, amount: expect.stringContaining("0.4") });
+    expect(chain.collected).toHaveLength(1);
+
+    // The round is paid and nothing is owed: the contract would refuse, so Rallied doesn't try.
+    chain.roundPaid = 1_000_000n;
+    expect(await collectDues(amaka, groupId, "asked")).toMatchObject({ ok: false, reason: "already_paid" });
+    expect(chain.collected).toHaveLength(1);
   });
 
   it("the daily run only collects people whose period is due and unpaid", async () => {

@@ -5,6 +5,7 @@ import { erc20Abi, jfkDuesAbi, jfkModuleAbi, jfkRotationAbi, multiSendAbi, safeA
 import { publicClient } from "@/lib/chain/client";
 import { moduleFor } from "@/lib/chain/module";
 import { relayer } from "@/lib/chain/relayer";
+import { PART_PAYMENTS_FROM_VERSION, roundRefunds } from "@/lib/chain/rotation-round";
 import { Money } from "@/lib/money";
 import { recordAudit } from "@/modules/audit/service";
 import { db } from "@/lib/db";
@@ -226,6 +227,15 @@ async function splitFor(safe: Address, owners: Address[], balance: bigint): Prom
     if (contract.version >= 3) {
       const rotation = await client.readContract({ address: contract.address, abi: jfkRotationAbi, functionName: "getRotation", args: [safe] });
       if (rotation[0]) {
+        if (contract.version >= PART_PAYMENTS_FROM_VERSION) {
+          // Version 5: exactly what each put toward this round, part payments included, as closing does.
+          const paid = await Promise.all(
+            owners.map((owner) => client.readContract({ address: contract.address, abi: jfkRotationAbi, functionName: "roundPaidBy", args: [safe, owner] })),
+          );
+          const refunds = roundRefunds(balance, paid);
+          const left = balance - refunds.reduce((sum, amount) => sum + amount, 0n);
+          return { amounts: equal(left, refunds), rule: "This round back to whoever paid into it, then the rest equally." };
+        }
         const group = await client.readContract({ address: contract.address, abi: jfkModuleAbi, functionName: "getGroup", args: [safe] });
         const statuses = await Promise.all(
           owners.map((owner) => client.readContract({ address: contract.address, abi: jfkRotationAbi, functionName: "rotationStatus", args: [safe, owner] })),

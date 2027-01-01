@@ -639,6 +639,28 @@ export const jfkRotationAbi = [
     stateMutability: "view",
   },
   {
+    // Version 5: what a member has put toward this round (the contribution once paid in full, else the part paid so far).
+    type: "function",
+    name: "roundPaidBy",
+    inputs: [
+      {
+        name: "safe",
+        type: "address",
+      },
+      {
+        name: "member",
+        type: "address",
+      },
+    ],
+    outputs: [
+      {
+        name: "",
+        type: "uint256",
+      },
+    ],
+    stateMutability: "view",
+  },
+  {
     type: "function",
     name: "totalShort",
     inputs: [

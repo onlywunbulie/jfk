@@ -6,6 +6,7 @@ import { publicClient } from "@/lib/chain/client";
 import { moduleFor } from "@/lib/chain/module";
 import { Money } from "@/lib/money";
 import { getGroupDetail, listMembers } from "./service";
+import { duesOnBase } from "@/modules/groups/onchain-round";
 
 /**
  * Dues for a group on Base, read from Base: what's in the vault, what each
@@ -14,7 +15,9 @@ import { getGroupDetail, listMembers } from "./service";
  * Paying is the member's own two steps, sent together where the wallet
  * allows: let Rallied's contract take exactly this period's contribution
  * from their USDC, then contribute. The contract takes the group's amount
- * and nothing more, so the approval is for exactly that.
+ * and nothing more, so the approval is for exactly that. (From contract
+ * version 5, a rotating group's part-paid round takes only the rest of it:
+ * `duesOnBase` asks for exactly that.)
  */
 
 export interface DuesMember {
@@ -80,7 +83,10 @@ export async function readDues(groupId: string, userId: string): Promise<Dues> {
       };
     });
     const mine = rows.find((r) => r.isYou);
-    const short = myBalance < contribution ? usdc(contribution - myBalance) : null;
+    // What paying now would take (rotating, version 5: only the rest of a part-paid round; null once it's paid).
+    const myDue = me ? await duesOnBase(contract, safe, getAddress(me), contribution) : contribution;
+    const needed = myDue ?? 0n;
+    const short = myBalance < needed ? usdc(needed - myBalance) : null;
 
     return {
       ok: true,
@@ -88,7 +94,7 @@ export async function readDues(groupId: string, userId: string): Promise<Dues> {
       vault: usdc(vault),
       vaultDollars: Number(vault) / 1_000_000,
       members: rows,
-      you: { paidThisPeriod: mine?.paidThisPeriod ?? null, canPay: Boolean(me) && !short, short },
+      you: { paidThisPeriod: mine?.paidThisPeriod ?? null, canPay: Boolean(me) && myDue !== null && !short, short },
     };
   } catch (cause) {
     console.error("[dues] couldn't read Base", cause);
@@ -121,22 +127,25 @@ export async function prepareDues(userId: string, groupId: string): Promise<Prep
   if (!isOwner) return { ok: false, reason: "The wallet you're signed in with isn't one of this group's owners on Base." };
   const [, contribution, , , closed] = chainGroup;
   if (closed) return { ok: false, reason: "This group has closed." };
-  if (balance < contribution) {
+  // What the contract will take: the contribution, or (rotating, version 5) only the rest of a part-paid round.
+  const due = await duesOnBase(contract, safe, payer, contribution);
+  if (due === null) return { ok: false, reason: "You've already paid this round, and you don't owe anything." };
+  if (balance < due) {
     return {
       ok: false,
-      reason: `Your wallet has ${usdc(balance)} and this needs ${usdc(contribution)}. On the test network, get free test USDC at faucet.circle.com (Base Sepolia), then pay.`,
+      reason: `Your wallet has ${usdc(balance)} and this needs ${usdc(due)}. On the test network, get free test USDC at faucet.circle.com (Base Sepolia), then pay.`,
     };
   }
 
   const calls: { to: Address; data: Hex }[] = [];
-  // Approve exactly this period's amount, only when the existing approval doesn't cover it.
-  if (allowance < contribution) {
+  // Approve exactly what this payment takes, only when the existing approval doesn't cover it.
+  if (allowance < due) {
     calls.push({
       to: CONTRACTS.usdc,
-      data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [contract.address, contribution] }),
+      data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [contract.address, due] }),
     });
   }
   calls.push({ to: contract.address, data: encodeFunctionData({ abi: jfkDuesAbi, functionName: "contribute", args: [safe] }) });
 
-  return { ok: true, calls, wallet: payer, amount: usdc(contribution) };
+  return { ok: true, calls, wallet: payer, amount: usdc(due) };
 }

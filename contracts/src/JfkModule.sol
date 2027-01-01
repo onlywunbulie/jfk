@@ -60,6 +60,12 @@ import {SafeOps} from "./SafeOps.sol";
  *  - Everything a successor module would need to take a group over can be
  *    read from outside, including who each unpaid shortfall is owed to.
  *
+ * Version 5: in a rotating group, a round counts as paid only once all of it
+ * is in. A payment that first clears a debt leaves only part of the round
+ * paid; that part is recorded (`roundPaidBy`), the next payment takes only
+ * the rest, whatever is still missing at payout time becomes a debt, and
+ * closing refunds exactly what each member put toward the round.
+ *
  * Audit scope and notes for reviewers: AUDIT.md.
  */
 contract JfkModule is ReentrancyGuard {
@@ -85,7 +91,7 @@ contract JfkModule is ReentrancyGuard {
     /// Safe's linked-list head for owners and modules.
     address internal constant SENTINEL = address(0x1);
 
-    string public constant VERSION = "4";
+    string public constant VERSION = "5";
 
     /// What a helper may do for its member. Combine with bitwise or.
     uint8 public constant POWER_PROPOSE = 1;
@@ -360,8 +366,9 @@ contract JfkModule is ReentrancyGuard {
     }
 
     /**
-     * A member's helper collects their dues: exactly the group's
-     * contribution, from the member, into the Safe, through the member's own
+     * A member's helper collects their dues: the group's contribution (in a
+     * rotating group, only the rest of this round if part is already paid:
+     * never more), from the member, into the Safe, through the member's own
      * approval. Only the member's helper with the collect power may do it, so
      * nobody else can charge them, and only once the group's payment gap has
      * passed since they last paid (by hand or collected), so never twice for
@@ -382,8 +389,8 @@ contract JfkModule is ReentrancyGuard {
 
     function _takeContribution(address safe, Group storage group, address member) internal returns (uint256 amount) {
         RotationLib.State storage rotation = _rotations[safe];
-        if (rotation.on) RotationLib.checkCanPay(rotation, member);
-        amount = group.contribution;
+        // Rotating (version 5): only what's due, never more than the contribution; see RotationLib.due.
+        amount = rotation.on ? RotationLib.due(rotation, member, group.contribution) : group.contribution;
         uint256 before = group.token.balanceOf(safe);
         group.token.safeTransferFrom(member, safe, amount);
         // Refuses tokens that skim a fee on transfer: the books must match
@@ -393,8 +400,8 @@ contract JfkModule is ReentrancyGuard {
         paidIn[safe][member] += amount;
         lastPaidAt[safe][member] = uint64(block.timestamp);
         emit Contributed(safe, member, amount);
-        // A rotating group: settles the member's debt first, otherwise counts toward this round.
-        if (rotation.on) RotationLib.credit(rotation, safe, group.token, member, amount);
+        // A rotating group: settles the member's debt first, then counts toward this round.
+        if (rotation.on) RotationLib.credit(rotation, safe, group.token, member, amount, group.contribution);
     }
 
     // -----------------------------------------------------------------------
@@ -808,6 +815,11 @@ contract JfkModule is ReentrancyGuard {
     {
         RotationLib.State storage r = _rotations[safe];
         return (r.inOrder[member], r.paidRound[member] == r.round + 1, r.collected[member], r.leaving[member]);
+    }
+
+    /// Version 5: what a member has put toward this round: the contribution once paid in full, else the part paid so far.
+    function roundPaidBy(address safe, address member) external view returns (uint256) {
+        return RotationLib.roundPaid(_rotations[safe], member, _groups[safe].contribution);
     }
 
     /// Everything still owed to members who were short, in total.
