@@ -47,3 +47,6 @@ next-env.d.ts
 # Env
 .env
 .env.local
+
+# The newest eval run; runs worth keeping are saved under their own name
+/evals/results/latest.json
